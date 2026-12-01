@@ -1,0 +1,13 @@
+[package]
+name = "hand-draw"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.22"
+ndarray = "0.17.2"
+ort = "2.0.0-rc.15"
+serde_json = "1.0"

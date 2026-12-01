@@ -1,13 +1,13 @@
 package dev.korgi.ui;
 
+import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
-import java.awt.AlphaComposite;
-import java.awt.image.BufferedImage;
-import java.awt.geom.Rectangle2D;
 import java.awt.event.KeyEvent;
+import java.awt.geom.Rectangle2D;
+import java.awt.image.BufferedImage;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
@@ -17,8 +17,8 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.ArrayList;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Queue;
@@ -26,7 +26,10 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 
 import javax.imageio.ImageIO;
 
+import dev.korgi.graphing.Grapher;
+import dev.korgi.jni.KorgiJNI;
 import dev.korgi.json.JSONObject;
+import dev.korgi.math.Vector3;
 import processing.core.PGraphics;
 import processing.core.PImage;
 
@@ -69,9 +72,9 @@ public class DrawingBoard extends GUI {
   private boolean movingSelection;
   private boolean selectionMoveRecorded;
   private Stroke activeStroke;
-  private Point selectionStart;
-  private Point selectionEnd;
-  private Point lastSelectionPoint;
+  private Vector3 selectionStart;
+  private Vector3 selectionEnd;
+  private Vector3 lastSelectionPoint;
   private Rectangle2D.Float selectionBounds;
   private final List<Stroke> selectedStrokes = new ArrayList<>();
   private final List<Stroke> selectionClipboard = new ArrayList<>();
@@ -79,6 +82,8 @@ public class DrawingBoard extends GUI {
 
   public DrawingBoard() {
     pages.add(new Page());
+    final String basePath = "/Users/arvankadkol/Documents/Github/FreeDraw/hand-draw/r3-onnx/";
+    KorgiJNI.initModel(basePath + "encoder.onnx", basePath + "decoder.onnx", basePath + "vocab.json");
   }
 
   @Override
@@ -125,7 +130,7 @@ public class DrawingBoard extends GUI {
     }
 
     if (selectMode) {
-      Point clickPoint = new Point(screen.mouseX, screen.mouseY);
+      Vector3 clickPoint = new Vector3(screen.mouseX, screen.mouseY, 0);
       if (selectionBounds != null && selectionBounds.contains(clickPoint.x, clickPoint.y)) {
         movingSelection = true;
         selectionMoveRecorded = false;
@@ -144,7 +149,7 @@ public class DrawingBoard extends GUI {
     drawing = true;
     recordEdit();
     activeStroke = new Stroke(erasing);
-    activeStroke.points.add(new Point(screen.mouseX, screen.mouseY));
+    activeStroke.points.add(new Vector3(screen.mouseX, screen.mouseY, 0));
     Page page = getCurrentPage();
     page.strokes.add(activeStroke);
     page.annotationsDirty = true;
@@ -183,6 +188,11 @@ public class DrawingBoard extends GUI {
       pasteSelection();
     } else if (commandDown && pressed == 'x') {
       cutSelection();
+    } else if (pressed == 'g') {
+      String equation = KorgiJNI.getSelectionEquation(selectedStrokes);
+      newPage();
+      setGraphMode(true);
+      Grapher.graph(getCurrentPage(), equation);
     } else if (screen.keyEvent.getKeyCode() == KeyEvent.VK_DELETE
         || screen.keyEvent.getKeyCode() == KeyEvent.VK_BACK_SPACE
         || pressed == 127 || pressed == 8) {
@@ -196,14 +206,14 @@ public class DrawingBoard extends GUI {
   void onMouseDrag() {
     if (selectMode) {
       if (selectingRegion) {
-        selectionEnd = new Point(screen.mouseX, screen.mouseY);
+        selectionEnd = new Vector3(screen.mouseX, screen.mouseY, 0);
       } else if (movingSelection && !selectedStrokes.isEmpty()) {
         if (!selectionMoveRecorded) {
           recordEdit();
           selectionMoveRecorded = true;
         }
         moveSelection(screen.mouseX - lastSelectionPoint.x, screen.mouseY - lastSelectionPoint.y);
-        lastSelectionPoint = new Point(screen.mouseX, screen.mouseY);
+        lastSelectionPoint = new Vector3(screen.mouseX, screen.mouseY, 0);
       }
       return;
     }
@@ -220,14 +230,14 @@ public class DrawingBoard extends GUI {
 
     if (activeStroke.points.isEmpty()) {
       activeStroke = new Stroke(erasing);
-      activeStroke.points.add(new Point(screen.mouseX, screen.mouseY));
+      activeStroke.points.add(new Vector3(screen.mouseX, screen.mouseY, 0));
       Page page = getCurrentPage();
       page.strokes.add(activeStroke);
       page.annotationsDirty = true;
       return;
     }
 
-    activeStroke.points.add(new Point(screen.mouseX, screen.mouseY));
+    activeStroke.points.add(new Vector3(screen.mouseX, screen.mouseY, 0));
     getCurrentPage().annotationsDirty = true;
   }
 
@@ -345,9 +355,9 @@ public class DrawingBoard extends GUI {
         for (Stroke stroke : page.strokes) {
           output.writeBoolean(stroke.erasing);
           output.writeInt(stroke.points.size());
-          for (Point point : stroke.points) {
-            output.writeFloat(point.x);
-            output.writeFloat(point.y);
+          for (Vector3 point : stroke.points) {
+            output.writeDouble(point.x);
+            output.writeDouble(point.y);
           }
         }
       }
@@ -412,7 +422,7 @@ public class DrawingBoard extends GUI {
             if (!Float.isFinite(x) || !Float.isFinite(y)) {
               throw new IOException("The project contains invalid drawing data.");
             }
-            stroke.points.add(new Point(x, y));
+            stroke.points.add(new Vector3(x, y, 0));
           }
           page.strokes.add(stroke);
         }
@@ -498,16 +508,16 @@ public class DrawingBoard extends GUI {
       annotationGraphics.setComposite(stroke.erasing ? AlphaComposite.Clear : AlphaComposite.SrcOver);
       annotationGraphics.setColor(stroke.erasing ? Color.WHITE : new Color(25, 25, 25));
       if (stroke.points.size() == 1) {
-        Point point = stroke.points.get(0);
+        Vector3 point = stroke.points.get(0);
         int diameter = Math.round(stroke.erasing ? ERASE_WIDTH : DRAW_WIDTH);
-        annotationGraphics.fillOval(Math.round(point.x - diameter / 2f),
-            Math.round(point.y - TOOLBAR_HEIGHT - diameter / 2f), diameter, diameter);
+        annotationGraphics.fillOval((int) Math.round(point.x - diameter / 2f),
+            (int) Math.round(point.y - TOOLBAR_HEIGHT - diameter / 2f), diameter, diameter);
       } else {
         for (int i = 1; i < stroke.points.size(); i++) {
-          Point from = stroke.points.get(i - 1);
-          Point to = stroke.points.get(i);
-          annotationGraphics.drawLine(Math.round(from.x), Math.round(from.y - TOOLBAR_HEIGHT),
-              Math.round(to.x), Math.round(to.y - TOOLBAR_HEIGHT));
+          Vector3 from = stroke.points.get(i - 1);
+          Vector3 to = stroke.points.get(i);
+          annotationGraphics.drawLine((int) Math.round(from.x), (int) Math.round(from.y - TOOLBAR_HEIGHT),
+              (int) Math.round(to.x), (int) Math.round(to.y - TOOLBAR_HEIGHT));
         }
       }
     }
@@ -541,21 +551,17 @@ public class DrawingBoard extends GUI {
 
     graphics.setColor(new Color(89, 103, 122));
     graphics.setFont(new java.awt.Font("SansSerif", java.awt.Font.PLAIN, 12));
-    for (int x = axisX - GRAPH_SPACING * GRAPH_LABEL_INTERVAL; x >= 0;
-        x -= GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
+    for (int x = axisX - GRAPH_SPACING * GRAPH_LABEL_INTERVAL; x >= 0; x -= GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
       graphics.drawString(Integer.toString((x - axisX) / GRAPH_SPACING), x - 4, axisY + 16);
     }
     graphics.drawString("0", axisX + 4, axisY + 16);
-    for (int x = axisX + GRAPH_SPACING * GRAPH_LABEL_INTERVAL; x < width;
-        x += GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
+    for (int x = axisX + GRAPH_SPACING * GRAPH_LABEL_INTERVAL; x < width; x += GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
       graphics.drawString(Integer.toString((x - axisX) / GRAPH_SPACING), x - 4, axisY + 16);
     }
-    for (int y = axisY - GRAPH_SPACING * GRAPH_LABEL_INTERVAL; y >= 0;
-        y -= GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
+    for (int y = axisY - GRAPH_SPACING * GRAPH_LABEL_INTERVAL; y >= 0; y -= GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
       graphics.drawString(Integer.toString((axisY - y) / GRAPH_SPACING), axisX + 8, y + 4);
     }
-    for (int y = axisY + GRAPH_SPACING * GRAPH_LABEL_INTERVAL; y < height;
-        y += GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
+    for (int y = axisY + GRAPH_SPACING * GRAPH_LABEL_INTERVAL; y < height; y += GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
       graphics.drawString(Integer.toString((axisY - y) / GRAPH_SPACING), axisX + 8, y + 4);
     }
     graphics.drawString("x", width - 12, axisY + 16);
@@ -611,13 +617,13 @@ public class DrawingBoard extends GUI {
         }
 
         if (stroke.points.size() == 1) {
-          Point point = stroke.points.get(0);
-          page.annotations.point(point.x, point.y);
+          Vector3 point = stroke.points.get(0);
+          page.annotations.point((float) point.x, (float) point.y);
         } else {
           for (int i = 1; i < stroke.points.size(); i++) {
-            Point from = stroke.points.get(i - 1);
-            Point to = stroke.points.get(i);
-            page.annotations.line(from.x, from.y, to.x, to.y);
+            Vector3 from = stroke.points.get(i - 1);
+            Vector3 to = stroke.points.get(i);
+            page.annotations.line((float) from.x, (float) from.y, (float) to.x, (float) to.y);
           }
         }
       }
@@ -665,13 +671,17 @@ public class DrawingBoard extends GUI {
       return true;
     }
     if (hitTest(ADD_X, controlsY, PAGE_ACTION_WIDTH, PAGE_BUTTON_HEIGHT)) {
-      recordEdit();
-      pages.add(currentPageIndex + 1, new Page());
-      currentPageIndex++;
-      stopDrawing();
+      newPage();
       return true;
     }
     return isPageControlsArea(screen.mouseX, screen.mouseY);
+  }
+
+  private void newPage() {
+    recordEdit();
+    pages.add(currentPageIndex + 1, new Page());
+    currentPageIndex++;
+    stopDrawing();
   }
 
   private boolean isPageControlsArea(float x, float y) {
@@ -697,10 +707,10 @@ public class DrawingBoard extends GUI {
       return;
     }
 
-    float left = Math.min(selectionStart.x, selectionEnd.x);
-    float right = Math.max(selectionStart.x, selectionEnd.x);
-    float top = Math.min(selectionStart.y, selectionEnd.y);
-    float bottom = Math.max(selectionStart.y, selectionEnd.y);
+    float left = (float) Math.min(selectionStart.x, selectionEnd.x);
+    float right = (float) Math.max(selectionStart.x, selectionEnd.x);
+    float top = (float) Math.min(selectionStart.y, selectionEnd.y);
+    float bottom = (float) Math.max(selectionStart.y, selectionEnd.y);
     Rectangle2D.Float region = new Rectangle2D.Float(left, top, right - left, bottom - top);
     selectedStrokes.clear();
     selectionBounds = null;
@@ -708,13 +718,13 @@ public class DrawingBoard extends GUI {
     for (Stroke stroke : getCurrentPage().strokes) {
       boolean intersects = false;
       for (int i = 0; i < stroke.points.size(); i++) {
-        Point point = stroke.points.get(i);
+        Vector3 point = stroke.points.get(i);
         if (point.x >= left && point.x <= right && point.y >= top && point.y <= bottom) {
           intersects = true;
           break;
         }
         if (i > 0) {
-          Point previous = stroke.points.get(i - 1);
+          Vector3 previous = stroke.points.get(i - 1);
           if (region.intersectsLine(previous.x, previous.y, point.x, point.y)) {
             intersects = true;
             break;
@@ -723,8 +733,8 @@ public class DrawingBoard extends GUI {
       }
       if (intersects) {
         selectedStrokes.add(stroke);
-        for (Point point : stroke.points) {
-          selectionBounds = expandBounds(selectionBounds, point.x, point.y);
+        for (Vector3 point : stroke.points) {
+          selectionBounds = expandBounds(selectionBounds, (float) point.x, (float) point.y);
         }
       }
     }
@@ -738,12 +748,12 @@ public class DrawingBoard extends GUI {
     selectionEnd = null;
   }
 
-  private void moveSelection(float dx, float dy) {
+  private void moveSelection(double dx, double dy) {
     if (dx == 0 && dy == 0) {
       return;
     }
     for (Stroke stroke : selectedStrokes) {
-      for (Point point : stroke.points) {
+      for (Vector3 point : stroke.points) {
         point.x += dx;
         point.y += dy;
       }
@@ -808,8 +818,8 @@ public class DrawingBoard extends GUI {
 
   private Stroke copyStroke(Stroke source, float dx, float dy) {
     Stroke copy = new Stroke(source.erasing);
-    for (Point point : source.points) {
-      copy.points.add(new Point(point.x + dx, point.y + dy));
+    for (Vector3 point : source.points) {
+      copy.points.add(new Vector3(point.x + dx, point.y + dy, 0));
     }
     return copy;
   }
@@ -834,10 +844,10 @@ public class DrawingBoard extends GUI {
     Rectangle2D.Float bounds = selectionBounds;
     if (selectingRegion && selectionStart != null && selectionEnd != null) {
       bounds = new Rectangle2D.Float(
-          Math.min(selectionStart.x, selectionEnd.x),
-          Math.min(selectionStart.y, selectionEnd.y),
-          Math.abs(selectionEnd.x - selectionStart.x),
-          Math.abs(selectionEnd.y - selectionStart.y));
+          (float) Math.min(selectionStart.x, selectionEnd.x),
+          (float) Math.min(selectionStart.y, selectionEnd.y),
+          (float) Math.abs(selectionEnd.x - selectionStart.x),
+          (float) Math.abs(selectionEnd.y - selectionStart.y));
     }
     if (bounds == null) {
       return;
@@ -951,21 +961,21 @@ public class DrawingBoard extends GUI {
     screen.text("y", axisX + 8, graphTop + 4);
   }
 
-  private static class Stroke {
-    private final boolean erasing;
-    private final List<Point> points = new ArrayList<>();
+  public static class Stroke {
+    public final boolean erasing;
+    public final List<Vector3> points = new ArrayList<>();
 
     private Stroke(boolean erasing) {
       this.erasing = erasing;
     }
   }
 
-  private static class Page {
-    private final List<Stroke> strokes = new ArrayList<>();
-    private final PImage background;
-    private PGraphics annotations;
-    private boolean annotationsDirty = true;
-    private boolean graphMode;
+  public static class Page {
+    public final List<Stroke> strokes = new ArrayList<>();
+    public final PImage background;
+    public PGraphics annotations;
+    public boolean annotationsDirty = true;
+    public boolean graphMode;
 
     private Page() {
       this(null);
@@ -983,16 +993,6 @@ public class DrawingBoard extends GUI {
     private HistoryState(List<Page> pages, int currentPageIndex) {
       this.pages = pages;
       this.currentPageIndex = currentPageIndex;
-    }
-  }
-
-  private static class Point {
-    private float x;
-    private float y;
-
-    private Point(float x, float y) {
-      this.x = x;
-      this.y = y;
     }
   }
 

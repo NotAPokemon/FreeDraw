@@ -34,7 +34,7 @@ public class Screen extends PApplet {
 
   private final List<GUI> guis = new ArrayList<>();
   private final Queue<Runnable> pendingFileOperations = new ConcurrentLinkedQueue<>();
-  private volatile File rememberedFolder = new File(System.getProperty("user.home"));
+  private volatile File rememberedFolder = new File(System.getProperty("user.home") + "/downloads");
   private volatile File currentProjectFile;
   boolean eventCanceled = false;
   ToolSelector selector;
