@@ -10,17 +10,19 @@ public class ToolSelector extends GUI {
   private static final int DRAW_X = 12;
   private static final int TOOL_WIDTH = 82;
   private static final int SELECT_X = 102;
-  private static final int ERASE_X = 192;
-  private static final int CLEAR_X = 282;
-  private static final int GRAPH_X = 372;
+  private static final int PAN_X = 192;
+  private static final int PAN_WIDTH = 64;
+  private static final int ERASE_X = 264;
+  private static final int CLEAR_X = 354;
+  private static final int GRAPH_X = 444;
   private static final int GRAPH_WIDTH = 96;
-  private static final int EXPORT_X = 476;
+  private static final int EXPORT_X = 548;
   private static final int EXPORT_WIDTH = 96;
-  private static final int SAVE_X = 580;
-  private static final int LOAD_X = 656;
-  private static final int SAVE_AS_X = 732;
+  private static final int SAVE_X = 652;
+  private static final int LOAD_X = 730;
+  private static final int SAVE_AS_X = 808;
   private static final int FILE_BUTTON_WIDTH = 70;
-  private static final int SAVE_AS_WIDTH = 100;
+  private static final int SAVE_AS_WIDTH = 82;
 
   private boolean erasing;
   private boolean selecting;
@@ -30,9 +32,11 @@ public class ToolSelector extends GUI {
     rect(0, 0, screen.width, TOOLBAR_HEIGHT);
 
     drawGhostButton("Draw", DRAW_X, BUTTON_Y, TOOL_WIDTH, BUTTON_HEIGHT,
-        !erasing && !selecting ? "tool-active" : "tool-inactive");
+        !erasing && !selecting && !isPanningMode() ? "tool-active" : "tool-inactive");
     drawGhostButton("Select", SELECT_X, BUTTON_Y, TOOL_WIDTH, BUTTON_HEIGHT,
         selecting ? "select-active" : "tool-inactive");
+    drawGhostButton("Pan", PAN_X, BUTTON_Y, PAN_WIDTH, BUTTON_HEIGHT,
+        isPanningMode() ? "tool-active" : "tool-inactive");
     drawGhostButton("Erase", ERASE_X, BUTTON_Y, TOOL_WIDTH, BUTTON_HEIGHT,
         erasing ? "tool-active" : "tool-inactive");
     drawGhostButton("Clear", CLEAR_X, BUTTON_Y, TOOL_WIDTH, BUTTON_HEIGHT, "clear");
@@ -63,18 +67,28 @@ public class ToolSelector extends GUI {
     if (hitTest(DRAW_X, BUTTON_Y, TOOL_WIDTH, BUTTON_HEIGHT)) {
       selecting = false;
       erasing = false;
+      screen.board.setPanningMode(false);
       screen.board.setSelectMode(false);
       screen.board.setErasing(false);
       cancelEvent();
     } else if (hitTest(SELECT_X, BUTTON_Y, TOOL_WIDTH, BUTTON_HEIGHT)) {
       selecting = true;
       erasing = false;
+      screen.board.setPanningMode(false);
       screen.board.setSelectMode(true);
       screen.board.setErasing(false);
+      cancelEvent();
+    } else if (hitTest(PAN_X, BUTTON_Y, PAN_WIDTH, BUTTON_HEIGHT)) {
+      selecting = false;
+      erasing = false;
+      screen.board.setSelectMode(false);
+      screen.board.setErasing(false);
+      screen.board.setPanningMode(true);
       cancelEvent();
     } else if (hitTest(ERASE_X, BUTTON_Y, TOOL_WIDTH, BUTTON_HEIGHT)) {
       selecting = false;
       erasing = true;
+      screen.board.setPanningMode(false);
       screen.board.setSelectMode(false);
       screen.board.setErasing(true);
       cancelEvent();
@@ -97,6 +111,10 @@ public class ToolSelector extends GUI {
       screen.saveProjectAs();
       cancelEvent();
     }
+  }
+
+  private boolean isPanningMode() {
+    return screen.board != null && screen.board.isPanningMode();
   }
 
   private void addButtonStyles(String name, int background, int hoverBackground, int textColor) {

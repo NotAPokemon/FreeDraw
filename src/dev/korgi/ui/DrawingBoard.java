@@ -3,9 +3,11 @@ package dev.korgi.ui;
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.event.KeyEvent;
+import java.awt.geom.Line2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.BufferedInputStream;
@@ -26,7 +28,10 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 
 import javax.imageio.ImageIO;
 
+import dev.korgi.graphing.Graph;
+import dev.korgi.graphing.GraphRenderer;
 import dev.korgi.graphing.Grapher;
+import dev.korgi.graphing.View;
 import dev.korgi.jni.KorgiJNI;
 import dev.korgi.json.JSONObject;
 import dev.korgi.math.Vector3;
@@ -47,7 +52,22 @@ public class DrawingBoard extends GUI {
   private static final int PAGE_CONTROLS_Y_OFFSET = 44;
   private static final int PAGE_BUTTON_HEIGHT = 34;
   private static final int GRAPH_SPACING = 50;
-  private static final int GRAPH_LABEL_INTERVAL = 2;
+  private static final int GRAPH_LABEL_INTERVAL = 1;
+  private static final int GRAPH_MAJOR_EVERY = 5;
+  private static final int GRAPH_TICK = 4;
+  private static final int GRAPH_ARROW_SIZE = 9;
+  private static final int GRAPH_LABEL_SIZE = 11;
+  private static final int GRAPH_MINOR_COLOR = 0xFFE8ECF2;
+  private static final int GRAPH_MAJOR_COLOR = 0xFFCDD5E0;
+  private static final int GRAPH_AXIS_COLOR = 0xFF3F4B5C;
+  private static final int GRAPH_LABEL_COLOR = 0xFF5B6779;
+
+  private static final View GRAPH_VIEW = new View();
+
+  static {
+    GRAPH_VIEW.scale = GRAPH_SPACING;
+  }
+
   private static final float DRAW_WIDTH = 4;
   private static final float ERASE_WIDTH = 24;
   private static final int PREVIOUS_X = 12;
@@ -67,6 +87,7 @@ public class DrawingBoard extends GUI {
   private int currentPageIndex;
   private boolean drawing;
   private boolean erasing;
+  private boolean panning;
   private boolean selectMode;
   private boolean selectingRegion;
   private boolean movingSelection;
@@ -79,6 +100,7 @@ public class DrawingBoard extends GUI {
   private final List<Stroke> selectedStrokes = new ArrayList<>();
   private final List<Stroke> selectionClipboard = new ArrayList<>();
   private Rectangle2D.Float clipboardBounds;
+  private PGraphics graphLayer;
 
   public DrawingBoard() {
     pages.add(new Page());
@@ -101,6 +123,8 @@ public class DrawingBoard extends GUI {
 
     if (page.graphMode) {
       drawGraph();
+      drawGraphCurve(page);
+      drawGraphError(page);
     }
 
     drawAnnotations(page);
@@ -125,6 +149,11 @@ public class DrawingBoard extends GUI {
       return;
     }
     if (handlePageControlClick()) {
+      cancelEvent();
+      return;
+    }
+
+    if (panning) {
       cancelEvent();
       return;
     }
@@ -189,10 +218,24 @@ public class DrawingBoard extends GUI {
     } else if (commandDown && pressed == 'x') {
       cutSelection();
     } else if (pressed == 'g') {
+      if (selectedStrokes.isEmpty())
+        return;
       String equation = KorgiJNI.getSelectionEquation(selectedStrokes);
-      newPage();
+      Graph[] context = new Graph[0];
+      if (equation.contains("?")) {
+        String[] exprs = equation.split("?");
+        context = new Graph[exprs.length - 1];
+        for (int i = 0; i < exprs.length; i++) {
+          if (i == 0) {
+            continue;
+          }
+          context[i - 1] = Grapher.construct_context(exprs[i]);
+        }
+      }
+      System.out.println(equation);
       setGraphMode(true);
-      Grapher.graph(getCurrentPage(), equation);
+      Grapher.graph(getCurrentPage(), context, equation);
+
     } else if (screen.keyEvent.getKeyCode() == KeyEvent.VK_DELETE
         || screen.keyEvent.getKeyCode() == KeyEvent.VK_BACK_SPACE
         || pressed == 127 || pressed == 8) {
@@ -204,6 +247,10 @@ public class DrawingBoard extends GUI {
   }
 
   void onMouseDrag() {
+    if (panning) {
+      return;
+    }
+
     if (selectMode) {
       if (selectingRegion) {
         selectionEnd = new Vector3(screen.mouseX, screen.mouseY, 0);
@@ -243,6 +290,19 @@ public class DrawingBoard extends GUI {
 
   void setErasing(boolean erasing) {
     this.erasing = erasing;
+  }
+
+  void setPanningMode(boolean panning) {
+    this.panning = panning;
+    if (panning) {
+      drawing = false;
+      activeStroke = null;
+      setSelectMode(false);
+    }
+  }
+
+  boolean isPanningMode() {
+    return panning;
   }
 
   void setSelectMode(boolean selectMode) {
@@ -495,7 +555,17 @@ public class DrawingBoard extends GUI {
           width, height, null);
     }
     if (page.graphMode) {
-      drawGraph(graphics, result.getWidth(), result.getHeight());
+      paintGraph(new Graphics2DGraphCanvas(graphics), result.getWidth(), 0, result.getHeight());
+      if (page.graph != null) {
+        graphics.setColor(new Color(GraphRenderer.CURVE_COLOR, true));
+        graphics.setStroke(new BasicStroke(GraphRenderer.CURVE_WEIGHT, BasicStroke.CAP_ROUND,
+            BasicStroke.JOIN_ROUND));
+        float[] segments = page.graph.trace(GRAPH_VIEW, result.getWidth(), result.getHeight(),
+            GraphRenderer.CELL_PX);
+        for (int i = 0; i + 3 < segments.length; i += 4) {
+          graphics.draw(new Line2D.Float(segments[i], segments[i + 1], segments[i + 2], segments[i + 3]));
+        }
+      }
     }
 
     BufferedImage annotations = new BufferedImage(result.getWidth(), result.getHeight(),
@@ -525,47 +595,6 @@ public class DrawingBoard extends GUI {
     graphics.drawImage(annotations, 0, 0, null);
     graphics.dispose();
     return result;
-  }
-
-  private void drawGraph(Graphics2D graphics, int width, int height) {
-    int axisX = width / 2;
-    int axisY = height / 2;
-    graphics.setStroke(new BasicStroke(1));
-    graphics.setColor(new Color(220, 227, 236));
-    for (int x = axisX; x >= 0; x -= GRAPH_SPACING) {
-      graphics.drawLine(x, 0, x, height);
-    }
-    for (int x = axisX + GRAPH_SPACING; x < width; x += GRAPH_SPACING) {
-      graphics.drawLine(x, 0, x, height);
-    }
-    for (int y = axisY; y >= 0; y -= GRAPH_SPACING) {
-      graphics.drawLine(0, y, width, y);
-    }
-    for (int y = axisY + GRAPH_SPACING; y < height; y += GRAPH_SPACING) {
-      graphics.drawLine(0, y, width, y);
-    }
-    graphics.setStroke(new BasicStroke(2));
-    graphics.setColor(new Color(82, 97, 116));
-    graphics.drawLine(0, axisY, width, axisY);
-    graphics.drawLine(axisX, 0, axisX, height);
-
-    graphics.setColor(new Color(89, 103, 122));
-    graphics.setFont(new java.awt.Font("SansSerif", java.awt.Font.PLAIN, 12));
-    for (int x = axisX - GRAPH_SPACING * GRAPH_LABEL_INTERVAL; x >= 0; x -= GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
-      graphics.drawString(Integer.toString((x - axisX) / GRAPH_SPACING), x - 4, axisY + 16);
-    }
-    graphics.drawString("0", axisX + 4, axisY + 16);
-    for (int x = axisX + GRAPH_SPACING * GRAPH_LABEL_INTERVAL; x < width; x += GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
-      graphics.drawString(Integer.toString((x - axisX) / GRAPH_SPACING), x - 4, axisY + 16);
-    }
-    for (int y = axisY - GRAPH_SPACING * GRAPH_LABEL_INTERVAL; y >= 0; y -= GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
-      graphics.drawString(Integer.toString((axisY - y) / GRAPH_SPACING), axisX + 8, y + 4);
-    }
-    for (int y = axisY + GRAPH_SPACING * GRAPH_LABEL_INTERVAL; y < height; y += GRAPH_SPACING * GRAPH_LABEL_INTERVAL) {
-      graphics.drawString(Integer.toString((axisY - y) / GRAPH_SPACING), axisX + 8, y + 4);
-    }
-    graphics.drawString("x", width - 12, axisY + 16);
-    graphics.drawString("y", axisX + 8, 14);
   }
 
   private void loadPendingImages() {
@@ -801,6 +830,8 @@ public class DrawingBoard extends GUI {
         copy.strokes.add(copyStroke(stroke, 0, 0));
       }
       copy.graphMode = page.graphMode;
+      copy.graph = page.graph;
+      copy.graphError = page.graphError;
       pageCopies.add(copy);
     }
     return new HistoryState(pageCopies, currentPageIndex);
@@ -900,65 +931,169 @@ public class DrawingBoard extends GUI {
         .set("bg", textColor));
   }
 
+  private interface GraphCanvas {
+    void line(float x1, float y1, float x2, float y2, int color, float weight);
+
+    void text(String text, float x, float y, int color, int alignX, int alignY);
+  }
+
+  private static final int ALIGN_START = 0;
+  private static final int ALIGN_MIDDLE = 1;
+  private static final int ALIGN_END = 2;
+
+  private void paintGraph(GraphCanvas canvas, float width, float top, float height) {
+    final int originX = Math.round(width / 2f);
+    final int originY = Math.round(top + (height - top) / 2f);
+
+    final int minX = -(originX / GRAPH_SPACING);
+    final int maxX = (int) ((width - originX) / GRAPH_SPACING);
+    final int minY = -(int) ((originY - top) / GRAPH_SPACING);
+    final int maxY = (int) ((height - originY) / GRAPH_SPACING);
+
+    for (int k = minX; k <= maxX; k++) {
+      if (k != 0) {
+        float x = originX + k * GRAPH_SPACING;
+        canvas.line(x, top, x, height, k % GRAPH_MAJOR_EVERY == 0 ? GRAPH_MAJOR_COLOR : GRAPH_MINOR_COLOR, 1);
+      }
+    }
+    for (int k = minY; k <= maxY; k++) {
+      if (k != 0) {
+        float y = originY + k * GRAPH_SPACING;
+        canvas.line(0, y, width, y, k % GRAPH_MAJOR_EVERY == 0 ? GRAPH_MAJOR_COLOR : GRAPH_MINOR_COLOR, 1);
+      }
+    }
+
+    final float arrowTipX = width - 2;
+    final float arrowTipY = top + 2;
+    canvas.line(0, originY, arrowTipX, originY, GRAPH_AXIS_COLOR, 2);
+    canvas.line(originX, height, originX, arrowTipY, GRAPH_AXIS_COLOR, 2);
+    canvas.line(arrowTipX, originY, arrowTipX - GRAPH_ARROW_SIZE, originY - GRAPH_ARROW_SIZE / 2f, GRAPH_AXIS_COLOR, 2);
+    canvas.line(arrowTipX, originY, arrowTipX - GRAPH_ARROW_SIZE, originY + GRAPH_ARROW_SIZE / 2f, GRAPH_AXIS_COLOR, 2);
+    canvas.line(originX, arrowTipY, originX - GRAPH_ARROW_SIZE / 2f, arrowTipY + GRAPH_ARROW_SIZE, GRAPH_AXIS_COLOR, 2);
+    canvas.line(originX, arrowTipY, originX + GRAPH_ARROW_SIZE / 2f, arrowTipY + GRAPH_ARROW_SIZE, GRAPH_AXIS_COLOR, 2);
+
+    for (int k = minX; k <= maxX; k++) {
+      if (k == 0) {
+        continue;
+      }
+      float x = originX + k * GRAPH_SPACING;
+      canvas.line(x, originY - GRAPH_TICK, x, originY + GRAPH_TICK, GRAPH_AXIS_COLOR, 1);
+      if (k % GRAPH_LABEL_INTERVAL == 0 && x > 14 && x < width - 24) {
+        canvas.text(Integer.toString(k), x, originY + GRAPH_TICK + 3, GRAPH_LABEL_COLOR, ALIGN_MIDDLE, ALIGN_START);
+      }
+    }
+    for (int k = minY; k <= maxY; k++) {
+      if (k == 0) {
+        continue;
+      }
+      float y = originY + k * GRAPH_SPACING;
+      canvas.line(originX - GRAPH_TICK, y, originX + GRAPH_TICK, y, GRAPH_AXIS_COLOR, 1);
+      if (k % GRAPH_LABEL_INTERVAL == 0 && y > top + 24 && y < height - 10) {
+        canvas.text(Integer.toString(-k), originX - GRAPH_TICK - 4, y, GRAPH_LABEL_COLOR, ALIGN_END, ALIGN_MIDDLE);
+      }
+    }
+    canvas.text("0", originX - GRAPH_TICK - 4, originY + GRAPH_TICK + 3, GRAPH_LABEL_COLOR, ALIGN_END, ALIGN_START);
+    canvas.text("x", width - 8, originY - 8, GRAPH_LABEL_COLOR, ALIGN_END, ALIGN_END);
+    canvas.text("y", originX + 10, top + 6, GRAPH_LABEL_COLOR, ALIGN_START, ALIGN_START);
+  }
+
   private void drawGraph() {
-    float graphTop = Math.min(TOOLBAR_HEIGHT, screen.height);
-    float axisX = screen.width / 2f;
-    float axisY = graphTop + Math.max(0, screen.height - graphTop) / 2f;
+    if (graphLayer == null || graphLayer.width != screen.width || graphLayer.height != screen.height) {
+      graphLayer = screen.createGraphics(screen.width, screen.height);
+      graphLayer.beginDraw();
+      graphLayer.clear();
+      paintGraph(new ProcessingGraphCanvas(graphLayer), screen.width, Math.min(TOOLBAR_HEIGHT, screen.height),
+          screen.height);
+      graphLayer.endDraw();
+    }
+    screen.image(graphLayer, 0, 0);
+  }
 
-    screen.stroke(0xFFDCE3EC);
-    screen.strokeWeight(1);
-    int graphAxisX = Math.round(axisX);
-    int graphAxisY = Math.round(axisY);
-    for (int x = graphAxisX; x >= 0; x -= GRAPH_SPACING) {
-      screen.line(x, graphTop, x, screen.height);
+  /**
+   * The curve is cached per page and retraced only when the window size changes.
+   */
+  private void drawGraphCurve(Page page) {
+    if (page.graph == null) {
+      return;
     }
-    for (int x = graphAxisX + GRAPH_SPACING; x < screen.width; x += GRAPH_SPACING) {
-      screen.line(x, graphTop, x, screen.height);
+    if (page.curveLayer == null || page.curveLayer.width != screen.width
+        || page.curveLayer.height != screen.height) {
+      page.curveLayer = screen.createGraphics(screen.width, screen.height);
+      page.curveLayer.beginDraw();
+      page.curveLayer.clear();
+      GraphRenderer.drawCurve(page.curveLayer, page.graph, GRAPH_VIEW, TOOLBAR_HEIGHT);
+      page.curveLayer.endDraw();
     }
-    for (int y = graphAxisY; y >= graphTop; y -= GRAPH_SPACING) {
-      screen.line(0, y, screen.width, y);
-    }
-    for (int y = graphAxisY + GRAPH_SPACING; y < screen.height; y += GRAPH_SPACING) {
-      screen.line(0, y, screen.width, y);
-    }
+    screen.image(page.curveLayer, 0, 0);
+  }
 
-    screen.stroke(0xFF526174);
-    screen.strokeWeight(2);
-    screen.line(0, graphAxisY, screen.width, graphAxisY);
-    screen.line(graphAxisX, graphTop, graphAxisX, screen.height);
-
+  private void drawGraphError(Page page) {
+    if (page.graphError == null) {
+      return;
+    }
     screen.noStroke();
-    screen.fill(0xFF59677A);
-    screen.textSize(12);
+    screen.fill(0xFFDC4C4C);
+    screen.rect(0, TOOLBAR_HEIGHT, screen.width, 28);
+    screen.fill(0xFFFFFFFF);
+    screen.textSize(13);
     screen.textAlign(Screen.LEFT, Screen.CENTER);
-    for (int y = graphAxisY - GRAPH_SPACING * GRAPH_LABEL_INTERVAL; y >= graphTop; y -= GRAPH_SPACING
-        * GRAPH_LABEL_INTERVAL) {
-      int value = (int) ((graphAxisY - y) / GRAPH_SPACING);
-      screen.text(Integer.toString(value), axisX + 8, y);
-    }
-    for (int y = graphAxisY + GRAPH_SPACING * GRAPH_LABEL_INTERVAL; y < screen.height; y += GRAPH_SPACING
-        * GRAPH_LABEL_INTERVAL) {
-      int value = (int) ((graphAxisY - y) / GRAPH_SPACING);
-      screen.text(Integer.toString(value), axisX + 8, y);
+    screen.text(page.graphError, 12, TOOLBAR_HEIGHT + 14);
+  }
+
+  private static final class ProcessingGraphCanvas implements GraphCanvas {
+    private final PGraphics g;
+
+    private ProcessingGraphCanvas(PGraphics g) {
+      this.g = g;
     }
 
-    screen.textAlign(Screen.CENTER, Screen.TOP);
-    screen.text("0", axisX, axisY + 6);
-    for (int x = graphAxisX - GRAPH_SPACING * GRAPH_LABEL_INTERVAL; x >= 0; x -= GRAPH_SPACING
-        * GRAPH_LABEL_INTERVAL) {
-      int value = (int) ((x - graphAxisX) / GRAPH_SPACING);
-      screen.text(Integer.toString(value), x, axisY + 6);
-    }
-    for (int x = graphAxisX + GRAPH_SPACING * GRAPH_LABEL_INTERVAL; x < screen.width; x += GRAPH_SPACING
-        * GRAPH_LABEL_INTERVAL) {
-      int value = (int) ((x - graphAxisX) / GRAPH_SPACING);
-      screen.text(Integer.toString(value), x, axisY + 6);
+    @Override
+    public void line(float x1, float y1, float x2, float y2, int color, float weight) {
+      g.stroke(color);
+      g.strokeWeight(weight);
+      g.line(x1, y1, x2, y2);
     }
 
-    screen.textAlign(Screen.RIGHT, Screen.TOP);
-    screen.text("x", screen.width - 8, axisY + 6);
-    screen.textAlign(Screen.LEFT, Screen.TOP);
-    screen.text("y", axisX + 8, graphTop + 4);
+    @Override
+    public void text(String text, float x, float y, int color, int alignX, int alignY) {
+      g.noStroke();
+      g.fill(color);
+      g.textSize(GRAPH_LABEL_SIZE);
+      g.textAlign(alignX == ALIGN_START ? Screen.LEFT : alignX == ALIGN_END ? Screen.RIGHT : Screen.CENTER,
+          alignY == ALIGN_START ? Screen.TOP : alignY == ALIGN_END ? Screen.BOTTOM : Screen.CENTER);
+      g.text(text, x, y);
+    }
+  }
+
+  private static final class Graphics2DGraphCanvas implements GraphCanvas {
+    private final Graphics2D g;
+    private final java.awt.Font font = new java.awt.Font("SansSerif", java.awt.Font.PLAIN, GRAPH_LABEL_SIZE);
+
+    private Graphics2DGraphCanvas(Graphics2D g) {
+      this.g = g;
+      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+    }
+
+    @Override
+    public void line(float x1, float y1, float x2, float y2, int color, float weight) {
+      g.setColor(new Color(color, true));
+      g.setStroke(new BasicStroke(weight, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER));
+      g.draw(new Line2D.Float(x1, y1, x2, y2));
+    }
+
+    @Override
+    public void text(String text, float x, float y, int color, int alignX, int alignY) {
+      g.setColor(new Color(color, true));
+      g.setFont(font);
+      FontMetrics metrics = g.getFontMetrics();
+      float left = alignX == ALIGN_START ? x
+          : alignX == ALIGN_END ? x - metrics.stringWidth(text)
+              : x - metrics.stringWidth(text) / 2f;
+      float baseline = alignY == ALIGN_START ? y + metrics.getAscent()
+          : alignY == ALIGN_END ? y - metrics.getDescent()
+              : y + (metrics.getAscent() - metrics.getDescent()) / 2f;
+      g.drawString(text, left, baseline);
+    }
   }
 
   public static class Stroke {
@@ -976,6 +1111,9 @@ public class DrawingBoard extends GUI {
     public PGraphics annotations;
     public boolean annotationsDirty = true;
     public boolean graphMode;
+    public Graph graph;
+    public String graphError;
+    public PGraphics curveLayer;
 
     private Page() {
       this(null);
@@ -983,6 +1121,20 @@ public class DrawingBoard extends GUI {
 
     private Page(PImage background) {
       this.background = background;
+    }
+
+    public void display(Graph graph) {
+      this.graph = graph;
+      this.graphError = null;
+      this.curveLayer = null;
+      this.graphMode = true;
+    }
+
+    public void error(String msg) {
+      this.graph = null;
+      this.graphError = msg;
+      this.curveLayer = null;
+      this.graphMode = true;
     }
   }
 
